@@ -952,6 +952,12 @@
       function submitLine(raw, fromScript) {
         echoLine(raw);
         var line = raw.trim();
+        /* Tolerate a stray trailing backslash (e.g. from SecureCRT-style exports):
+           "lt all\" runs exactly as "lt all". Not applied inside a crn create
+           block, where attribute lines keep their backslashes. */
+        if (state.mode !== "crn" && line.charAt(line.length - 1) === "\\") {
+          line = line.slice(0, -1).replace(/\s+$/, "");
+        }
         if (!fromScript && line && state.history[state.history.length - 1] !== line) {
           state.history.push(line);
         }
