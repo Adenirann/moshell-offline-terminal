@@ -551,6 +551,71 @@
         if (exact && !exact.deleted) return [exact];
         return alive().filter(function (m) { return moMatches(m, tok); });
       }
+      /* Own-class matching — used by hget, st and lst ONLY (lt, pr, get and
+         kget keep the broad DN search above). A pattern matches an MO when
+         (a) the regex matches the MO's OWN class — the class part of its
+         own RDN (the last DN component, e.g. "NRCellDU" in
+         "NRCellDU=DEMONODE1_2A_1"), so a class name appearing inside an
+         RDN value (MeasurementReader=NRCellDU_GNBDU_pm...) or anywhere in
+         an ancestor's RDN never matches; or (b) the regex matches the MO's
+         full DN with the match ENDING at the very end of the DN, where a
+         trailing ".*" in the pattern is treated as "[^,]*" — it may not
+         cross an RDN boundary into a child MO, so
+         "ENodeBFunction=.*SectorCarrier=.*" matches the SectorCarrier MOs
+         themselves, never their PmUlInterferenceReport children, and a
+         full or partial own RDN ("EUtranCellFDD=ALPHA_700", "ALPHA_700")
+         matches through the end of the DN. A leading "^" anchors the rest
+         of the pattern at the start of the MO's own class name (its own
+         RDN starts with that class name, so both are tested). An invalid
+         regex falls back to a literal match against the own class or the
+         end of the DN — it never throws. */
+      function ownRdn(mo) { return mo.dn.split(",").pop(); }
+      function moMatchesOwn(mo, pattern) {
+        var pat = String(pattern), anchored = false;
+        if (pat.charAt(0) === "^") { anchored = true; pat = pat.slice(1); }
+        var rx = pat.replace(/\*/g, ".*"), re = null;
+        try { re = new RegExp(rx, "i"); } catch (e) { re = null; }
+        if (!re) {
+          var low = pat.toLowerCase();
+          return mo.cls.toLowerCase().indexOf(low) >= 0 ||
+                 mo.dn.toLowerCase().slice(-low.length) === low;
+        }
+        if (anchored) {
+          var start = null;
+          try { start = new RegExp("^(?:" + rx + ")", "i"); } catch (e) { start = null; }
+          if (!start) return false;
+          return start.test(mo.cls) || start.test(ownRdn(mo));
+        }
+        if (re.test(mo.cls)) return true;
+        var tail = rx;
+        if (tail.slice(-2) === ".*") tail = tail.slice(0, -2) + "[^,]*";
+        var reEnd = null;
+        try { reEnd = new RegExp(tail + "$", "i"); } catch (e) { reEnd = null; }
+        return reEnd ? reEnd.test(mo.dn) : false;
+      }
+      function resolveTargetOwn(tok) {
+        if (!tok) return [];
+        if (/^\d+$/.test(tok)) {
+          var num = parseInt(tok, 10);
+          var byProxy = state.mos.filter(function (m) { return !m.deleted && m.proxy === num; });
+          if (byProxy.length) return byProxy;
+        }
+        var exact = state.byDn[tok];
+        if (exact && !exact.deleted) return [exact];
+        return alive().filter(function (m) { return moMatchesOwn(m, tok); });
+      }
+      /* "." as a target for hget / st / lst: the MOs listed by the most
+         recent lt/pr/lst/st, exactly as resolveOrGroup does for get. */
+      function resolveOwnOrGroup(tok) {
+        if (tok === ".") {
+          if (!state.lastList.length) {
+            print('>>> No MO group yet — run lt, pr, lst or st first, then "." refers to the MOs it listed.', "err");
+            return null;
+          }
+          return state.lastList.slice();
+        }
+        return resolveTargetOwn(tok);
+      }
       function noMatch(tok) { print(">>> No MO matches: " + tok, "err"); }
       function tooMany(list, cap, what) {
         if (list.length > cap) {
@@ -672,7 +737,7 @@
       }
       function cmdSt(rest) {
         var parts = rest.split(/\s+/).filter(Boolean);
-        var list = parts.length ? resolveOrGroup(parts[0]) : alive();
+        var list = parts.length ? resolveOwnOrGroup(parts[0]) : alive();
         if (!list) return;
         if (!list.length) { noMatch(parts[0] || ""); return; }
         var rows = list.filter(function (mo) {
@@ -690,7 +755,7 @@
       function cmdHget(rest) {
         var parts = rest.split(/\s+/).filter(Boolean);
         if (!parts.length) { print("Usage: hget <mo> [attribute]", "err"); return; }
-        var list = resolveOrGroup(parts[0]);
+        var list = resolveOwnOrGroup(parts[0]);
         if (!list) return;
         if (!list.length) { noMatch(parts[0]); return; }
         var attrArg = parts[1] || null;
