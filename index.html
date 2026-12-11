@@ -697,16 +697,25 @@
       function cmdKget(arg) {
         var list = (!arg || arg.toLowerCase() === "all") ? alive() : resolveTarget(arg);
         if (!list.length) { noMatch(arg || ""); return; }
-        var shown = list.slice(0, LT_CAP);
-        shown.forEach(function (mo, i) {
-          print(mo.proxy + "  " + mo.dn);
-          Object.keys(mo.attrs).forEach(function (a) { print("   " + a + "=" + mo.attrs[a]); });
-          if (i < shown.length - 1) print("");
-        });
-        if (list.length > LT_CAP) {
-          print("... " + (list.length - LT_CAP) + " more MOs not shown (" + list.length + " match in total). Narrow the pattern to see the rest.", "dim");
+        if (list.length > GET_CAP) {
+          print(">>> " + list.length + " MOs match — showing the first " + GET_CAP + " for kget. Narrow the pattern to work on the rest.", "dim");
         }
-        print("Total: " + list.length + " MOs");
+        var limit = Math.min(list.length, GET_CAP);
+        var LINE_CAP = 2000, lines = 0, printed = 0;
+        for (var i = 0; i < limit; i++) {
+          var mo = list[i];
+          var names = Object.keys(mo.attrs);
+          if (lines + names.length + 2 > LINE_CAP) break;
+          print(mo.proxy + "  " + mo.dn);
+          lines++;
+          for (var j = 0; j < names.length; j++) {
+            print("   " + names[j] + "=" + mo.attrs[names[j]]);
+            lines++;
+          }
+          printed++;
+          if (i < limit - 1) { print(""); lines++; }
+        }
+        print("Total: " + printed + " MOs");
       }
       function cmdPst(arg) {
         var list = arg ? resolveTarget(arg) : alive();
@@ -739,17 +748,31 @@
         RetSubUnit: 1, Transceiver: 1, Cabinet: 1, Subrack: 1, Equipment: 1,
         PowerSupplyUnit: 1, FanUnit: 1, BatteryUnit: 1, PlugInUnit: 1
       };
+      function firstAttrValue(mo, names, zeroIsEmpty) {
+        for (var i = 0; i < names.length; i++) {
+          var v = mo.attrs[names[i]];
+          if (v == null) continue;
+          v = String(v).trim();
+          if (!v) continue;
+          if (zeroIsEmpty && v === "0") continue;
+          return v;
+        }
+        return "";
+      }
       function cmdInv() {
-        var rows = alive().filter(function (mo) {
-          return !!EQUIP_CLASSES[mo.cls] || ("productNumber" in mo.attrs) || ("serialNumber" in mo.attrs);
+        var rows = [];
+        alive().forEach(function (mo) {
+          var prod = firstAttrValue(mo, ["productData.productNumber", "productIdentity.productNumber", "administrativeData.productNumber", "productNumber"], true);
+          var ser = firstAttrValue(mo, ["productData.serialNumber", "serialNumber", "administrativeData.serialNumber"], false);
+          if (prod || ser) rows.push(mo);
         });
         var wProxy = "Proxy".length, wMo = "MO".length, wProd = "Product Number".length;
         var data = rows.map(function (mo) {
           var r = {
             proxy: String(mo.proxy),
             dn: mo.dn,
-            prod: mo.attrs.productNumber || mo.attrs.productIdentity || "",
-            ser: mo.attrs.serialNumber || ""
+            prod: firstAttrValue(mo, ["productData.productNumber", "productIdentity.productNumber", "administrativeData.productNumber", "productNumber"], true),
+            ser: firstAttrValue(mo, ["productData.serialNumber", "serialNumber", "administrativeData.serialNumber"], false)
           };
           if (r.proxy.length > wProxy) wProxy = r.proxy.length;
           if (r.dn.length > wMo) wMo = r.dn.length;
