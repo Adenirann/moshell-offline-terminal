@@ -774,12 +774,21 @@
           perMo.push(have);
         });
         var shown = list.slice(0, LT_CAP);
+        /* Live-node hget layout: no Proxy column — the first column is
+           "MO" holding the class-relative DN (the MO's own RDN), and the
+           attribute values print exactly as stored (e.g. "1 (UNLOCKED)"),
+           never reduced to the bare state name. */
         var rows = shown.map(function (mo, i) {
-          var row = [String(mo.proxy), mo.dn];
+          var row = [ownRdn(mo)];
           cols.forEach(function (c) { row.push(perMo[i][c] ? String(mo.attrs[c]) : ""); });
           return row;
         });
-        printTable(["Proxy", "MO"].concat(cols), rows, "Total: " + list.length + " MOs");
+        printTable(["MO"].concat(cols), rows, "Total: " + list.length + " MOs");
+        /* Like a live node, the hget result becomes the current "." group
+           (hget_group): get / st / hget with "." now refer to these MOs. */
+        state.lastList = list.slice();
+        print("");
+        print("Added " + list.length + " MOs to group: hget_group");
         if (list.length > LT_CAP) {
           print("... " + (list.length - LT_CAP) + " more MOs not shown (" + list.length + " match in total). Narrow the pattern to see the rest.", "dim");
         }
