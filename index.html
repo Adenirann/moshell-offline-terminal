@@ -751,6 +751,191 @@
         names.forEach(function (a) { print(pad(a, w) + fmtVal(mo.attrs[a])); });
         print(SEP);
       }
+      /* ================= Real get/kget block format =================
+         One shared renderer for get and kget, matching real MoShell:
+         blocks fenced by a rule of exactly 113 "=" characters (before the
+         header, after it, and as the closer; no blank line between
+         blocks), a two-line header — "Proxy Id" and "MO" — with values
+         starting at column 37, the MO line carrying the MO's FULL stored
+         DN, and attribute names space-padded so values also start at
+         column 37 (an empty value leaves just the padded name).
+         The dataset stores structs flattened as "struct.member" keys and
+         lists as indexed keys ("attr[N]" header holding the count — and,
+         for scalar lists, the space-joined value — plus "attr[i]"
+         elements and "attr[N][i].member" struct-list elements); folding
+         back into the Struct / " >>> " display forms happens here, at
+         print time only — stored data never changes. */
+      var KSEP = (function () { var s = ""; while (s.length < 113) s += "="; return s; })();
+      function foldAttrs(attrs) {
+        var order = [], byName = {};
+        function grp(name) {
+          if (!byName[name]) {
+            var g = { name: name, plain: null, structMembers: null, list: null };
+            byName[name] = g; order.push(g);
+          }
+          return byName[name];
+        }
+        Object.keys(attrs).forEach(function (k) {
+          var m;
+          if ((m = k.match(/^(.+)\[(\d+)\]\[(\d+)\]\.(.+)$/))) {
+            var g = grp(m[1]);
+            if (!g.list) g.list = { count: null, headerValue: null, bracketKeys: [], elements: [], structElems: {} };
+            if (!g.list.structElems) g.list.structElems = {};
+            var idx = parseInt(m[3], 10);
+            if (!g.list.structElems[idx]) g.list.structElems[idx] = [];
+            g.list.structElems[idx].push({ name: m[4], value: attrs[k] });
+            if (g.list.count == null) g.list.count = parseInt(m[2], 10);
+          } else if ((m = k.match(/^(.+)\[(\d+)\]$/))) {
+            var g2 = grp(m[1]);
+            if (!g2.list) g2.list = { count: null, headerValue: null, bracketKeys: [], elements: [], structElems: null };
+            g2.list.bracketKeys.push({ num: parseInt(m[2], 10), value: attrs[k] });
+          } else if ((m = k.match(/^([^.\[\]]+)\.(.+)$/))) {
+            var g3 = grp(m[1]);
+            if (!g3.structMembers) g3.structMembers = [];
+            g3.structMembers.push({ name: m[2], value: attrs[k] });
+          } else {
+            grp(k).plain = { value: attrs[k] };
+          }
+        });
+        /* Resolve each list's header key vs element keys: with a single
+           bracket key it is the header (count + joined scalar value, or
+           empty); with several, the header is the one whose number equals
+           the element count (the largest), the rest are elements in index
+           order. */
+        order.forEach(function (g) {
+          var L = g.list;
+          if (!L) return;
+          if (L.structElems) {
+            if (L.count == null && L.bracketKeys.length) L.count = L.bracketKeys[0].num;
+            if (L.count == null) L.count = Object.keys(L.structElems).length;
+            return;
+          }
+          var bk = L.bracketKeys;
+          if (bk.length === 1) {
+            L.count = bk[0].num; L.headerValue = bk[0].value; L.elements = [];
+          } else if (bk.length > 1) {
+            var sorted = bk.slice().sort(function (a, b) { return a.num - b.num; });
+            var header = sorted[sorted.length - 1], elems = sorted.slice(0, sorted.length - 1);
+            if (header.num !== bk.length - 1) {
+              var found = null;
+              sorted.forEach(function (e) { if (e.num === bk.length - 1) found = e; });
+              if (found) {
+                header = found;
+                elems = sorted.filter(function (e) { return e !== found; });
+              }
+            }
+            L.count = header.num; L.headerValue = header.value;
+            L.elements = elems.map(function (e) { return e.value; });
+          }
+        });
+        return order;
+      }
+      /* Attribute filter for the block renderer: same "|"-alternatives /
+         "^"-exclusion syntax as filterAttrNames, but applied to each
+         folded group's BASE attribute name. A struct (or struct list)
+         whose base name does not match an inclusion is still included
+         when one of its member names does — with only the matching
+         members shown. */
+      function filterGroups(groups, attrArg) {
+        if (!attrArg) return groups;
+        var inc = [], exc = [];
+        String(attrArg).split("|").forEach(function (alt) {
+          if (!alt) return;
+          if (alt.charAt(0) === "^") exc.push(makeNameMatcher(alt.slice(1)));
+          else inc.push(makeNameMatcher(alt));
+        });
+        function incMatch(n) { return !inc.length || inc.some(function (m) { return m(n); }); }
+        function excMatch(n) { return exc.some(function (m) { return m(n); }); }
+        var out = [];
+        groups.forEach(function (g) {
+          if (excMatch(g.name)) return;
+          var baseInc = incMatch(g.name);
+          var ng = { name: g.name, plain: null, structMembers: null, list: null };
+          if (g.plain) { if (baseInc) ng.plain = g.plain; }
+          if (g.structMembers) {
+            var mems;
+            if (baseInc) mems = g.structMembers.filter(function (mm) { return !excMatch(mm.name); });
+            else mems = g.structMembers.filter(function (mm) { return incMatch(mm.name) && !excMatch(mm.name); });
+            if (baseInc || mems.length) ng.structMembers = mems;
+          }
+          if (g.list) {
+            if (g.list.structElems) {
+              if (baseInc) {
+                var seAll = {};
+                Object.keys(g.list.structElems).forEach(function (ix) {
+                  var kept = g.list.structElems[ix].filter(function (mm) { return !excMatch(mm.name); });
+                  if (kept.length) seAll[ix] = kept;
+                });
+                ng.list = { count: g.list.count, headerValue: null, elements: [], structElems: seAll };
+              } else {
+                var seSome = {}, any = false;
+                Object.keys(g.list.structElems).forEach(function (ix) {
+                  var kept = g.list.structElems[ix].filter(function (mm) { return incMatch(mm.name) && !excMatch(mm.name); });
+                  if (kept.length) { seSome[ix] = kept; any = true; }
+                });
+                if (any) ng.list = { count: g.list.count, headerValue: null, elements: [], structElems: seSome };
+              }
+            } else if (baseInc) {
+              ng.list = g.list;
+            }
+          }
+          if (ng.plain || ng.structMembers || ng.list) out.push(ng);
+        });
+        return out;
+      }
+      function renderGroupLines(g) {
+        var lines = [];
+        if (g.plain) lines.push(pad(g.name, 37) + fmtVal(g.plain.value));
+        if (g.structMembers) {
+          lines.push("Struct " + g.name + " has " + g.structMembers.length + " members:");
+          g.structMembers.forEach(function (mem, i) {
+            lines.push(" >>> " + (i + 1) + "." + mem.name + " = " + fmtVal(mem.value));
+          });
+        }
+        if (g.list) {
+          var L = g.list;
+          var dispName = g.name + "[" + (L.count == null ? 0 : L.count) + "]";
+          if (L.structElems) {
+            lines.push(pad(dispName, 37));
+            Object.keys(L.structElems).map(function (s) { return parseInt(s, 10); })
+              .sort(function (a, b) { return a - b; })
+              .forEach(function (ix) {
+                L.structElems[ix].forEach(function (mem) {
+                  lines.push(" >>> " + (ix + 1) + "." + mem.name + " = " + fmtVal(mem.value));
+                });
+              });
+          } else if (L.elements && L.elements.length) {
+            var isDn = L.elements.some(function (v) { return String(v).indexOf("=") >= 0; });
+            if (isDn) {
+              lines.push(pad(dispName, 37));
+              L.elements.forEach(function (v) { lines.push(" >>> " + g.name + " = " + fmtVal(v)); });
+            } else {
+              lines.push(pad(dispName, 37) + L.elements.map(function (v) { return fmtVal(v); }).join(" "));
+            }
+          } else {
+            lines.push(pad(dispName, 37) + fmtVal(L.headerValue == null ? "" : L.headerValue));
+          }
+        }
+        return lines;
+      }
+      function blockLines(mo, attrArg, sortAttrs) {
+        var groups = filterGroups(foldAttrs(mo.attrs), attrArg);
+        if (sortAttrs) {
+          groups = groups.slice().sort(function (a, b) {
+            var x = a.name.toLowerCase(), y = b.name.toLowerCase();
+            return x < y ? -1 : x > y ? 1 : 0;
+          });
+        }
+        var lines = [KSEP, pad("Proxy Id", 37) + mo.proxy, pad("MO", 37) + mo.dn, KSEP];
+        groups.forEach(function (g) {
+          renderGroupLines(g).forEach(function (l) { lines.push(l); });
+        });
+        lines.push(KSEP);
+        return lines;
+      }
+      function printRealBlock(mo, attrArg, sortAttrs) {
+        blockLines(mo, attrArg, sortAttrs).forEach(function (l) { print(l); });
+      }
       function cmdGet(rest) {
         var parts = rest.split(/\s+/).filter(Boolean);
         if (!parts.length) { print('Usage: get <mo> [attribute]', "err"); return; }
@@ -758,7 +943,7 @@
         if (!list) return;
         if (!list.length) { noMatch(parts[0]); return; }
         list = tooMany(list, GET_CAP, "get");
-        list.forEach(function (mo) { printMoBlock(mo, parts[1] || null); });
+        list.forEach(function (mo) { printRealBlock(mo, parts[1] || null, false); });
         print("Total: " + list.length + " MOs");
       }
       function stateName(v) {
@@ -843,31 +1028,31 @@
         printTable(["Date & Time (Local)", "S", "Specific Problem", "MO (Source)", "Alarm ID", "Additional Information"],
                    rows, "Total: " + alarms.length + " alarms");
       }
-      function cmdKget(arg) {
+      function cmdKget(rest) {
+        var parts = rest.split(/\s+/).filter(Boolean);
+        var arg = parts[0] || "";
+        var attrArg = parts[1] || null;
         var list = (!arg || arg.toLowerCase() === "all") ? alive() : resolveTarget(arg);
-        if (!list.length) { noMatch(arg || ""); return; }
+        if (!list.length) { noMatch(arg); return; }
         var limit = Math.min(list.length, GET_CAP);
         /* Build the full block list first (up to GET_CAP blocks, within a
-           6,000-line total cap) so the note and the Total can both state the
-           number of blocks that will actually print. */
+           6,000-line total cap) so the frame line, the note and the Total
+           can all state the number of blocks that will actually print.
+           kget renders with the same block renderer as get, but sorts
+           each MO's attributes alphabetically (case-insensitive). */
         var LINE_CAP = 6000, lines = 0, blocks = [];
         for (var i = 0; i < limit; i++) {
-          var mo = list[i];
-          var names = Object.keys(mo.attrs);
-          var cost = names.length + 1 + (blocks.length ? 1 : 0); /* header + attrs + blank separator */
-          if (lines + cost > LINE_CAP) break;
-          var block = [mo.proxy + "  " + dispDn(mo.dn)];
-          for (var j = 0; j < names.length; j++) {
-            block.push("   " + names[j] + "=" + fmtVal(mo.attrs[names[j]]));
-          }
+          var block = blockLines(list[i], attrArg, true);
+          if (lines + block.length > LINE_CAP) break;
           blocks.push(block);
-          lines += cost;
+          lines += block.length;
         }
+        print("Getting MO data from node (" + blocks.length + " MOs). Please wait...");
+        print("0%" + pad("", 45) + "~50%" + pad("", 43) + "~100%");
         if (list.length > GET_CAP) {
           print(">>> " + list.length + " MOs match — showing the first " + blocks.length + " for kget. Narrow the pattern to work on the rest.", "dim");
         }
-        blocks.forEach(function (block, bi) {
-          if (bi) print("");
+        blocks.forEach(function (block) {
           block.forEach(function (l) { print(l); });
         });
         print("Total: " + blocks.length + " MOs");
@@ -1057,7 +1242,8 @@
           "                            attribute in the filter (all attributes if none given)",
           "  st [pattern]              state table (AdmState / OpState) for matching MOs",
           "  lst [pattern]             list state: the same state table as st",
-          "  kget [pattern]            dump matching MOs in kget format (attr=value lines)",
+          "  kget [pattern] [attr]     dump matching MOs in real kget block format",
+          "                            (attributes sorted alphabetically; optional attr filter)",
           "  pst [pattern]             state summary: MO counts grouped by AdmState / OpState",
           "  inv                       inventory: equipment MOs with product / serial numbers",
           "  prod [pattern]            product data per MO (number, revision, serial, vendor)",
