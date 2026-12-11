@@ -906,6 +906,7 @@
           "  inv                       inventory: equipment MOs with product / serial numbers",
           "  prod [pattern]            product data per MO (number, revision, serial, vendor)",
           "  alt                       list the active alarms on the node",
+          "  s+ / s-                   print toggle: recognised, prints nothing, back to the prompt",
           "  set <mo> <attr> <value>   change an attribute (this session only)",
           "  crn <dn> ... end          create an MO: attribute lines, then end",
           "                            or single-line: crn <dn> attr=value attr2=value2",
@@ -995,6 +996,7 @@
           case "fro": case "dbc": case "reboot": case "restart": case "bl":
             print(">>> This command requires a live node connection and is not available in offline mode.", "err");
             break;
+          case "s+": case "s-": break; /* print toggle — silent, back to the prompt */
           case "set": cmdSet(rest); break;
           case "crn": cmdCrn(rest); break;
           case "del": case "delete": cmdDel(rest); break;
