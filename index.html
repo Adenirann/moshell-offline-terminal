@@ -421,6 +421,21 @@
       function dispDn(dn) {
         return String(dn == null ? "" : dn).replace(/^([^,]+,)*?ManagedElement=[^,]+,/, "");
       }
+      /* Display form of an attribute VALUE — the shared value-formatting
+         path every value printout (get, hget, kget, prod, set, crn, inv)
+         goes through. Reference attributes hold DNs, and a DN occurring
+         inside a value prints in the same class-relative form as the MO
+         column: any leading "SubNetwork=...,MeContext=...,ManagedElement=...,"
+         or "ManagedElement=...," node prefix is stripped from every DN in
+         the string, including each element of a DN list. The replacement
+         is pattern-based — it fires only on a DN-shaped prefix (the prefix
+         components immediately followed by another "Class=" component) —
+         so all other value text stays byte-identical. Stored values and
+         matching are untouched; this is display only. */
+      function fmtVal(v) {
+        return String(v == null ? "" : v).replace(
+          /(?:SubNetwork=[^,]+,MeContext=[^,]+,)?ManagedElement=[^,]+,(?=[A-Za-z][A-Za-z0-9_]*=)/g, "");
+      }
       function alive() { return state.mos.filter(function (m) { return !m.deleted; }); }
 
       /* ================= Output ================= */
@@ -728,7 +743,7 @@
         if (!names.length) print("(no matching attributes)", "dim");
         var w = 24;
         names.forEach(function (a) { if (a.length + 2 > w) w = a.length + 2; });
-        names.forEach(function (a) { print(pad(a, w) + mo.attrs[a]); });
+        names.forEach(function (a) { print(pad(a, w) + fmtVal(mo.attrs[a])); });
         print(SEP);
       }
       function cmdGet(rest) {
@@ -791,7 +806,7 @@
            never reduced to the bare state name. */
         var rows = shown.map(function (mo, i) {
           var row = [dispDn(ownRdn(mo))];
-          cols.forEach(function (c) { row.push(perMo[i][c] ? String(mo.attrs[c]) : ""); });
+          cols.forEach(function (c) { row.push(perMo[i][c] ? fmtVal(mo.attrs[c]) : ""); });
           return row;
         });
         printTable(["MO"].concat(cols), rows, "Total: " + list.length + " MOs");
@@ -838,7 +853,7 @@
           if (lines + cost > LINE_CAP) break;
           var block = [mo.proxy + "  " + dispDn(mo.dn)];
           for (var j = 0; j < names.length; j++) {
-            block.push("   " + names[j] + "=" + mo.attrs[names[j]]);
+            block.push("   " + names[j] + "=" + fmtVal(mo.attrs[names[j]]));
           }
           blocks.push(block);
           lines += cost;
@@ -895,7 +910,7 @@
         alive().forEach(function (mo) {
           var prod = firstAttrValue(mo, ["productData.productNumber", "productIdentity.productNumber", "administrativeData.productNumber", "productNumber"], true);
           var ser = firstAttrValue(mo, ["productData.serialNumber", "serialNumber", "administrativeData.serialNumber"], false);
-          if (prod || ser) data.push({ proxy: String(mo.proxy), dn: dispDn(mo.dn), prod: prod, ser: ser });
+          if (prod || ser) data.push({ proxy: String(mo.proxy), dn: dispDn(mo.dn), prod: fmtVal(prod), ser: fmtVal(ser) });
         });
         printTable(["Proxy", "MO", "Product Number", "Serial Number"],
                    data.map(function (r) { return [r.proxy, r.dn, String(r.prod), String(r.ser)]; }),
@@ -916,7 +931,7 @@
           print(SEP);
           var w = 24;
           present.forEach(function (a) { if (a.length + 2 > w) w = a.length + 2; });
-          present.forEach(function (a) { print(pad(a, w) + mo.attrs[a]); });
+          present.forEach(function (a) { print(pad(a, w) + fmtVal(mo.attrs[a])); });
           print(SEP);
         });
         print("Total: " + rows.length + " MOs");
@@ -938,7 +953,7 @@
           print(SEP);
           print(mo.proxy + "  " + dispDn(mo.dn));
           print(SEP);
-          print(pad(attr, Math.max(24, attr.length + 2)) + old + "  >>> Set to: " + value);
+          print(pad(attr, Math.max(24, attr.length + 2)) + fmtVal(old) + "  >>> Set to: " + fmtVal(value));
           print(SEP);
           state.journal.push("set " + dispDn(mo.dn) + " " + attr + " " + value);
         });
@@ -959,7 +974,7 @@
         var names = Object.keys(attrs);
         var w = 24;
         names.forEach(function (a) { if (a.length + 2 > w) w = a.length + 2; });
-        names.forEach(function (a) { print(pad(a, w) + attrs[a]); });
+        names.forEach(function (a) { print(pad(a, w) + fmtVal(attrs[a])); });
         print(SEP);
         print(">>> MO created with proxy " + mo.proxy + ".", "ok");
         var lines = ["crn " + dispDn(dn)];
