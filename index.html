@@ -173,6 +173,63 @@
         caret-color: var(--cyan);
         padding: 4px 0;
       }
+      .btnbar { padding: 2px 16px 8px; }
+      .btnbar-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 12px;
+        margin-bottom: 8px;
+      }
+      .btnbar h2 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: 0.2px;
+        color: #f2f8fc;
+      }
+      .btnbar .ctl { position: relative; }
+      #barSelect {
+        min-height: 32px;
+        max-width: min(320px, 70vw);
+        font: inherit;
+        font-size: 13px;
+        color: var(--cyan);
+        background: var(--panel-solid);
+        border: 1px solid var(--cyan-dim);
+        border-radius: 8px;
+        padding: 5px 8px;
+        cursor: pointer;
+      }
+      #barSelect:hover, #barSelect:focus-visible { border-color: var(--cyan); outline: none; }
+      .hint-pop.up { top: auto; bottom: calc(100% + 8px); }
+      .btnbar-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+        gap: 6px;
+        max-height: 128px;
+        overflow-y: auto;
+        padding: 1px;
+      }
+      .cbtn {
+        min-height: 30px;
+        padding: 5px 8px;
+        font-family: "Lucida Console", Consolas, "Courier New", monospace;
+        font-size: 12px;
+        line-height: 1.3;
+        color: var(--text);
+        background: var(--panel);
+        border: 1px solid var(--cyan-dim);
+        border-radius: 6px;
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+        white-space: normal;
+        word-break: break-word;
+      }
+      .cbtn:hover, .cbtn:focus-visible { color: var(--cyan); background: rgba(56, 225, 255, 0.12); border-color: var(--cyan); outline: none; }
+      .cbtn:active { transform: translateY(1px); }
+      .cbtn:disabled { opacity: 0.45; cursor: default; transform: none; }
+
       footer {
         padding: 4px 16px 12px;
         font-size: 11px;
@@ -183,6 +240,8 @@
       @media (max-width: 640px) {
         header { padding: 10px 12px 8px; }
         main { padding: 2px 12px 8px; }
+        .btnbar { padding: 2px 12px 6px; }
+        .btnbar-grid { grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); max-height: 118px; }
         footer { padding: 4px 12px 10px; }
         h1 { font-size: 17px; }
         #screen, .inputline { font-size: 12.5px; }
@@ -227,6 +286,18 @@
         </div>
       </div>
     </main>
+
+    <section class="btnbar" aria-label="Command buttons">
+      <div class="btnbar-head">
+        <h2>Command Buttons</h2>
+        <div class="ctl">
+          <select id="barSelect" aria-label="Button bar"></select>
+          <button class="hint-btn" type="button" data-hint="hintButtons" aria-label="About Command Buttons">?</button>
+          <div class="hint-pop up" id="hintButtons">Clicking a button types its commands into the terminal above and runs them in order, exactly as if you typed them — multi-line scripts and crn blocks included. Lines that need ENM CLI or a live node are answered with the offline-mode note, and the script carries on with the next line.</div>
+        </div>
+      </div>
+      <div class="btnbar-grid" id="btnGrid"></div>
+    </section>
 
     <footer>
       <p>© 2026 Adeniran Adekoya. All rights reserved. This tool and its contents are the intellectual property of Adeniran Adekoya; no copying, reproduction, redistribution, resale, reverse engineering or derivative works are permitted without prior written permission. Unauthorised use violates copyright law and will be pursued. Contact: adekoyaxadeniran@gmail.com</p>
@@ -957,6 +1028,122 @@
         })();
       }
 
+      /* ================= Command buttons (SecureCRT-style bars) ================= */
+      var FALLBACK_BARS = {
+        "Common": [
+          { label: "lt all", commands: ["lt all"] },
+          { label: "st cell", commands: ["st cell"] },
+          { label: "alt", commands: ["alt"] },
+          { label: "get 0", commands: ["get 0"] }
+        ]
+      };
+      var barSelect = document.getElementById("barSelect");
+      var btnGrid = document.getElementById("btnGrid");
+      var barsData = null;
+      var btnRunning = false;
+
+      function normalizeBars(data) {
+        if (!data || typeof data !== "object" || !data.bars || typeof data.bars !== "object") return null;
+        var out = {}, any = false;
+        Object.keys(data.bars).forEach(function (name) {
+          var arr = data.bars[name];
+          if (!Array.isArray(arr)) return;
+          var btns = [];
+          arr.forEach(function (b) {
+            if (!b || typeof b.label !== "string" || !b.label) return;
+            var cmds = [];
+            if (Array.isArray(b.commands)) {
+              cmds = b.commands.filter(function (c) { return typeof c === "string"; });
+            } else if (typeof b.commands === "string") {
+              cmds = [b.commands];
+            } else if (typeof b.command === "string") {
+              cmds = [b.command];
+            }
+            if (cmds.length) btns.push({ label: b.label, commands: cmds });
+          });
+          if (btns.length) { out[name] = btns; any = true; }
+        });
+        return any ? out : null;
+      }
+      function adoptBars(bars) {
+        barsData = bars;
+        var names = Object.keys(bars);
+        barSelect.innerHTML = "";
+        names.forEach(function (name) {
+          var opt = document.createElement("option");
+          opt.value = name; opt.textContent = name;
+          barSelect.appendChild(opt);
+        });
+        renderBar(names[0]);
+      }
+      function renderBar(name) {
+        btnGrid.innerHTML = "";
+        ((barsData && barsData[name]) || []).forEach(function (b) {
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "cbtn";
+          btn.textContent = b.label;
+          btn.title = b.label;
+          btn.disabled = btnRunning;
+          btn.addEventListener("click", function () { runButtonCommands(b); });
+          btnGrid.appendChild(btn);
+        });
+      }
+      barSelect.addEventListener("change", function () { renderBar(barSelect.value); });
+      function loadButtons() {
+        fetchJson("buttons.json")
+          .then(function (d) {
+            var bars = normalizeBars(d);
+            if (!bars) throw new Error("bad buttons.json");
+            adoptBars(bars);
+          })
+          .catch(function () {
+            return fetchJsonGz("buttons.json.gz").then(function (d) {
+              var bars = normalizeBars(d);
+              if (!bars) throw new Error("bad buttons.json.gz");
+              adoptBars(bars);
+            });
+          })
+          .catch(function () { adoptBars(FALLBACK_BARS); });
+      }
+      function setButtonsEnabled(on) {
+        btnGrid.querySelectorAll(".cbtn").forEach(function (b) { b.disabled = !on; });
+        barSelect.disabled = !on;
+      }
+      function runButtonLine(raw) {
+        var t = raw.trim();
+        var first = (t.split(/\s+/)[0] || "").toLowerCase();
+        if (first === "cli" || first === "cmedit") {
+          echoLine(raw);
+          print(">>> This command requires a live node connection and is not available in offline mode.", "err");
+          return;
+        }
+        submitLine(raw, true);
+      }
+      function runButtonCommands(btn) {
+        if (btnRunning || !btn) return;
+        var lines = (btn.commands || []).slice();
+        if (!lines.length) return;
+        btnRunning = true;
+        setButtonsEnabled(false);
+        var i = 0;
+        (function step() {
+          if (i >= lines.length) {
+            btnRunning = false;
+            setButtonsEnabled(true);
+            cmdInput.focus();
+            return;
+          }
+          var raw = lines[i++];
+          var t = raw.trim();
+          if (t) {
+            if (t.charAt(0) === "#" || t.indexOf("//") === 0) print(t, "dim");
+            else runButtonLine(raw);
+          }
+          setTimeout(step, 40);
+        })();
+      }
+
       /* ================= Input wiring ================= */
       cmdInput.addEventListener("keydown", function (e) {
         if (e.key === "Enter") {
@@ -1043,6 +1230,7 @@
       /* ================= Go ================= */
       syncPrompt();
       loadInitial();
+      loadButtons();
       cmdInput.focus();
     </script>
   </body>
