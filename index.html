@@ -968,6 +968,36 @@
         });
         printTable(["Proxy", "MO", "AdmState", "OpState"], data, "Total: " + data.length + " MOs");
       }
+      /* hget cell text for one folded attribute group: a plain attribute
+         prints exactly as stored; a folded list joins its non-empty
+         element values with ", " in index order; a folded struct joins
+         its members as "member=value" pairs separated by ", ". Every
+         value passes through fmtVal, as elsewhere in hget. */
+      function hgetCell(g) {
+        var parts = [];
+        if (g.plain) parts.push(fmtVal(g.plain.value));
+        if (g.structMembers) {
+          g.structMembers.forEach(function (mem) { parts.push(mem.name + "=" + fmtVal(mem.value)); });
+        }
+        if (g.list) {
+          var L = g.list;
+          if (L.structElems) {
+            Object.keys(L.structElems).map(function (s) { return parseInt(s, 10); })
+              .sort(function (a, b) { return a - b; })
+              .forEach(function (ix) {
+                L.structElems[ix].forEach(function (mem) { parts.push(mem.name + "=" + fmtVal(mem.value)); });
+              });
+          } else if (L.elements && L.elements.length) {
+            L.elements.forEach(function (v) {
+              var s = fmtVal(v);
+              if (s !== "") parts.push(s);
+            });
+          } else if (L.headerValue != null && String(L.headerValue) !== "") {
+            parts.push(fmtVal(L.headerValue));
+          }
+        }
+        return parts.join(", ");
+      }
       function cmdHget(rest) {
         var parts = rest.split(/\s+/).filter(Boolean);
         if (!parts.length) { print("Usage: hget <mo> [attribute]", "err"); return; }
@@ -975,19 +1005,24 @@
         if (!list) return;
         if (!list.length) { noMatch(parts[0]); return; }
         var attrArg = parts[1] || null;
-        /* Columns: the union of the included attribute names across the
-           matched MOs, ordered by first appearance when scanning the
-           matched MOs in order. A row prints for EVERY matched MO, with
-           blank cells where that MO lacks the attribute. */
+        /* Columns: ONE per BASE attribute name — the dataset's flattened
+           keys fold back exactly as in the get/kget block renderer:
+           indexed keys "attr[n]" under "attr", dotted keys
+           "struct.member" under "struct". The columns are the union of
+           the included base names across the matched MOs, ordered by
+           first appearance when scanning the matched MOs in order. The
+           attribute filter matches against base names (a filter
+           alternative matching a member name includes the struct base),
+           as in get/kget. A row prints for EVERY matched MO, with blank
+           cells where that MO lacks the attribute. */
         var cols = [], seen = {}, perMo = [];
         list.forEach(function (mo) {
-          var names = filterAttrNames(Object.keys(mo.attrs), attrArg);
-          var have = {};
-          names.forEach(function (n) {
-            have[n] = 1;
-            if (!seen[n]) { seen[n] = 1; cols.push(n); }
+          var cells = {};
+          filterGroups(foldAttrs(mo.attrs), attrArg).forEach(function (g) {
+            cells[g.name] = hgetCell(g);
+            if (!seen[g.name]) { seen[g.name] = 1; cols.push(g.name); }
           });
-          perMo.push(have);
+          perMo.push(cells);
         });
         var shown = list.slice(0, LT_CAP);
         /* Live-node hget layout: no Proxy column — the first column is
@@ -996,7 +1031,9 @@
            never reduced to the bare state name. */
         var rows = shown.map(function (mo, i) {
           var row = [dispDn(ownRdn(mo))];
-          cols.forEach(function (c) { row.push(perMo[i][c] ? fmtVal(mo.attrs[c]) : ""); });
+          cols.forEach(function (c) {
+            row.push(Object.prototype.hasOwnProperty.call(perMo[i], c) ? perMo[i][c] : "");
+          });
           return row;
         });
         printTable(["MO"].concat(cols), rows, "Total: " + list.length + " MOs");
