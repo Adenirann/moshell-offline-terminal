@@ -410,6 +410,17 @@
         var last = dn.split(",").pop(), eq = last.indexOf("=");
         return eq >= 0 ? last.slice(0, eq) : last;
       }
+      /* Display form of a DN — the ONLY form any printer may show: the
+         class-relative DN with everything up to and including the first
+         "ManagedElement=...," component removed, e.g.
+         "ManagedElement=DEMONODE1,ENodeBFunction=1,EUtranCellFDD=X" prints
+         as "ENodeBFunction=1,EUtranCellFDD=X". A DN with no ManagedElement
+         component prints unchanged, and a bare "ManagedElement=..." root
+         (nothing after it) also prints unchanged. Stored DNs, matching and
+         resolution always use the full DN — this is display only. */
+      function dispDn(dn) {
+        return String(dn == null ? "" : dn).replace(/^([^,]+,)*?ManagedElement=[^,]+,/, "");
+      }
       function alive() { return state.mos.filter(function (m) { return !m.deleted; }); }
 
       /* ================= Output ================= */
@@ -643,7 +654,7 @@
         var w = String(state.nextProxy).length + 2;
         var shown = list.slice(0, LT_CAP);
         state.lastList = shown;
-        shown.forEach(function (mo) { print(pad(mo.proxy, w) + mo.dn); });
+        shown.forEach(function (mo) { print(pad(mo.proxy, w) + dispDn(mo.dn)); });
         if (list.length > LT_CAP) {
           print("... " + (list.length - LT_CAP) + " more MOs not shown (" + list.length + " match in total). Narrow the pattern to see the rest.", "dim");
         }
@@ -712,7 +723,7 @@
       function printMoBlock(mo, attrFilter) {
         var names = filterAttrNames(Object.keys(mo.attrs), attrFilter);
         print(SEP);
-        print(mo.proxy + "  " + mo.dn);
+        print(mo.proxy + "  " + dispDn(mo.dn));
         print(SEP);
         if (!names.length) print("(no matching attributes)", "dim");
         var w = 24;
@@ -746,7 +757,7 @@
         rows = tooMany(rows, MULTI_CAP, "st");
         state.lastList = rows;
         var data = rows.map(function (mo) {
-          return [String(mo.proxy), mo.dn,
+          return [String(mo.proxy), dispDn(mo.dn),
                   stateName(mo.attrs.administrativeState),
                   stateName(mo.attrs.operationalState)];
         });
@@ -779,7 +790,7 @@
            attribute values print exactly as stored (e.g. "1 (UNLOCKED)"),
            never reduced to the bare state name. */
         var rows = shown.map(function (mo, i) {
-          var row = [ownRdn(mo)];
+          var row = [dispDn(ownRdn(mo))];
           cols.forEach(function (c) { row.push(perMo[i][c] ? String(mo.attrs[c]) : ""); });
           return row;
         });
@@ -806,7 +817,7 @@
         var rows = alarms.map(function (a) {
           return [fmtLocalTime(a.lastEventTime),
                   String(a.severity || "").charAt(0).toUpperCase(),
-                  String(a.specificProblem || ""), String(a.source || ""),
+                  String(a.specificProblem || ""), dispDn(a.source == null ? "" : a.source),
                   String(a.alarmId || ""), String(a.additionalText || "")];
         });
         printTable(["Date & Time (Local)", "S", "Specific Problem", "MO (Source)", "Alarm ID", "Additional Information"],
@@ -825,7 +836,7 @@
           var names = Object.keys(mo.attrs);
           var cost = names.length + 1 + (blocks.length ? 1 : 0); /* header + attrs + blank separator */
           if (lines + cost > LINE_CAP) break;
-          var block = [mo.proxy + "  " + mo.dn];
+          var block = [mo.proxy + "  " + dispDn(mo.dn)];
           for (var j = 0; j < names.length; j++) {
             block.push("   " + names[j] + "=" + mo.attrs[names[j]]);
           }
@@ -884,7 +895,7 @@
         alive().forEach(function (mo) {
           var prod = firstAttrValue(mo, ["productData.productNumber", "productIdentity.productNumber", "administrativeData.productNumber", "productNumber"], true);
           var ser = firstAttrValue(mo, ["productData.serialNumber", "serialNumber", "administrativeData.serialNumber"], false);
-          if (prod || ser) data.push({ proxy: String(mo.proxy), dn: mo.dn, prod: prod, ser: ser });
+          if (prod || ser) data.push({ proxy: String(mo.proxy), dn: dispDn(mo.dn), prod: prod, ser: ser });
         });
         printTable(["Proxy", "MO", "Product Number", "Serial Number"],
                    data.map(function (r) { return [r.proxy, r.dn, String(r.prod), String(r.ser)]; }),
@@ -901,7 +912,7 @@
         rows.forEach(function (mo) {
           var present = PROD_ATTRS.filter(function (a) { return a in mo.attrs; });
           print(SEP);
-          print(mo.proxy + "  " + mo.dn);
+          print(mo.proxy + "  " + dispDn(mo.dn));
           print(SEP);
           var w = 24;
           present.forEach(function (a) { if (a.length + 2 > w) w = a.length + 2; });
@@ -919,17 +930,17 @@
         list = tooMany(list, MULTI_CAP, "set");
         list.forEach(function (mo) {
           if (!(attr in mo.attrs)) {
-            print(">>> Error: attribute " + attr + " does not exist on MO " + mo.proxy + " (" + mo.dn + ")", "err");
+            print(">>> Error: attribute " + attr + " does not exist on MO " + mo.proxy + " (" + dispDn(mo.dn) + ")", "err");
             return;
           }
           var old = mo.attrs[attr];
           mo.attrs[attr] = value;
           print(SEP);
-          print(mo.proxy + "  " + mo.dn);
+          print(mo.proxy + "  " + dispDn(mo.dn));
           print(SEP);
           print(pad(attr, Math.max(24, attr.length + 2)) + old + "  >>> Set to: " + value);
           print(SEP);
-          state.journal.push("set " + mo.dn + " " + attr + " " + value);
+          state.journal.push("set " + dispDn(mo.dn) + " " + attr + " " + value);
         });
         updateStatus();
       }
@@ -943,7 +954,7 @@
         var mo = { proxy: state.nextProxy++, dn: dn, cls: clsFromDn(dn), attrs: attrs, deleted: false };
         state.mos.push(mo); state.byDn[dn] = mo;
         print(SEP);
-        print(mo.proxy + "  " + mo.dn);
+        print(mo.proxy + "  " + dispDn(mo.dn));
         print(SEP);
         var names = Object.keys(attrs);
         var w = 24;
@@ -951,7 +962,7 @@
         names.forEach(function (a) { print(pad(a, w) + attrs[a]); });
         print(SEP);
         print(">>> MO created with proxy " + mo.proxy + ".", "ok");
-        var lines = ["crn " + dn];
+        var lines = ["crn " + dispDn(dn)];
         names.forEach(function (a) { lines.push(a + " " + attrs[a]); });
         lines.push("end");
         state.journal.push(lines.join("\n"));
@@ -965,7 +976,7 @@
         if (!dnPart) { print("Usage: crn <dn> [attr=value ...] — or crn <dn>, then attribute lines, then end", "err"); return; }
         var dn = fullDn(dnPart.replace(/,+$/, ""));
         var existing = state.byDn[dn];
-        if (existing && !existing.deleted) { print(">>> Error: MO already exists: " + dn, "err"); return; }
+        if (existing && !existing.deleted) { print(">>> Error: MO already exists: " + dispDn(dn), "err"); return; }
         if (tail) {
           var attrs = {}, bad = false;
           tail.split(/\s+/).forEach(function (tok) {
@@ -979,7 +990,7 @@
         }
         state.mode = "crn";
         state.crn = { dn: dn, attrs: {} };
-        print("Creating MO: " + dn);
+        print("Creating MO: " + dispDn(dn));
         print('Type one attribute per line as: <attribute> <value>  —  then "end" to create, or Ctrl+C to abandon.', "dim");
         syncPrompt();
       }
@@ -997,7 +1008,7 @@
           });
         });
         print("The following MO(s) will be deleted:");
-        targets.slice(0, 5).forEach(function (t) { print("  " + t.proxy + "  " + t.dn); });
+        targets.slice(0, 5).forEach(function (t) { print("  " + t.proxy + "  " + dispDn(t.dn)); });
         if (targets.length > 5) print("  ... and " + (targets.length - 5) + " more target(s)", "dim");
         print("Total: " + count + " MOs including sub-MOs. Delete? (y/n)");
         state.mode = "confirm";
@@ -1010,7 +1021,7 @@
           c.set[dn].deleted = true;
           if (state.byDn[dn] === c.set[dn]) delete state.byDn[dn];
         });
-        c.targets.forEach(function (t) { state.journal.push("del " + t.dn); });
+        c.targets.forEach(function (t) { state.journal.push("del " + dispDn(t.dn)); });
         print("Deleted " + c.count + " MOs.", "ok");
         state.confirm = null; state.mode = "cmd";
         syncPrompt(); updateStatus();
