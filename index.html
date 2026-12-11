@@ -321,7 +321,7 @@
       var LT_CAP = 250, GET_CAP = 20, MULTI_CAP = 50;
       var state = {
         node: "DEMONODE1", model: "", mos: [], byDn: {}, nextProxy: 1, alarms: [],
-        journal: [], history: [], histIdx: -1, histDraft: "",
+        journal: [], history: [], histIdx: -1, histDraft: "", lastList: [],
         mode: "cmd", crn: null, confirm: null, source: ""
       };
       var screen = document.getElementById("screen");
@@ -380,7 +380,7 @@
         state.node = data.node || "DEMONODE1";
         state.model = data.model || "";
         state.alarms = Array.isArray(data.alarms) ? data.alarms : [];
-        state.mos = []; state.byDn = {}; state.journal = [];
+        state.mos = []; state.byDn = {}; state.journal = []; state.lastList = [];
         state.mode = "cmd"; state.crn = null; state.confirm = null;
         data.mos.forEach(function (m, i) {
           if (!m || typeof m.dn !== "string") return;
@@ -460,6 +460,17 @@
         }
         return list;
       }
+      /* "." as a target means the MOs listed by the most recent lt/pr/lst/st. */
+      function resolveOrGroup(tok) {
+        if (tok === ".") {
+          if (!state.lastList.length) {
+            print('>>> No MO group yet — run lt, pr, lst or st first, then "." refers to the MOs it listed.', "err");
+            return null;
+          }
+          return state.lastList.slice();
+        }
+        return resolveTarget(tok);
+      }
 
       /* ================= Commands ================= */
       function cmdLt(arg) {
@@ -467,6 +478,7 @@
         if (!list.length) { noMatch(arg || ""); return; }
         var w = String(state.nextProxy).length + 2;
         var shown = list.slice(0, LT_CAP);
+        state.lastList = shown;
         shown.forEach(function (mo) { print(pad(mo.proxy, w) + mo.dn); });
         if (list.length > LT_CAP) {
           print("... " + (list.length - LT_CAP) + " more MOs not shown (" + list.length + " match in total). Narrow the pattern to see the rest.", "dim");
@@ -493,30 +505,97 @@
       function cmdGet(rest) {
         var parts = rest.split(/\s+/).filter(Boolean);
         if (!parts.length) { print('Usage: get <mo> [attribute]', "err"); return; }
-        var list = resolveTarget(parts[0]);
+        var list = resolveOrGroup(parts[0]);
+        if (!list) return;
         if (!list.length) { noMatch(parts[0]); return; }
         list = tooMany(list, GET_CAP, "get");
         list.forEach(function (mo) { printMoBlock(mo, parts[1] || null); });
         print("Total: " + list.length + " MOs");
       }
+      function stateName(v) {
+        if (v == null) return "";
+        var m = String(v).match(/\(([^)]*)\)/);
+        return m ? m[1] : String(v);
+      }
       function cmdSt(rest) {
         var parts = rest.split(/\s+/).filter(Boolean);
-        if (!parts.length) { print("Usage: st <mo>", "err"); return; }
-        var list = resolveTarget(parts[0]);
-        if (!list.length) { noMatch(parts[0]); return; }
-        list = tooMany(list, MULTI_CAP, "st");
-        list.forEach(function (mo) {
-          print(SEP);
-          print(mo.proxy + "  " + mo.dn);
-          print(SEP);
-          var has = false;
-          ["administrativeState", "operationalState"].forEach(function (a) {
-            if (a in mo.attrs) { print(pad(a, 24) + mo.attrs[a]); has = true; }
-          });
-          if (!has) print("(no state attributes on this MO)", "dim");
-          print(SEP);
+        var list = parts.length ? resolveOrGroup(parts[0]) : alive();
+        if (!list) return;
+        if (!list.length) { noMatch(parts[0] || ""); return; }
+        var rows = list.filter(function (mo) {
+          return ("administrativeState" in mo.attrs) || ("operationalState" in mo.attrs);
         });
-        print("Total: " + list.length + " MOs");
+        rows = tooMany(rows, MULTI_CAP, "st");
+        state.lastList = rows;
+        var wProxy = "Proxy".length, wMo = "MO".length, wAdm = "AdmState".length;
+        var data = rows.map(function (mo) {
+          var r = {
+            proxy: String(mo.proxy),
+            dn: mo.dn,
+            adm: stateName(mo.attrs.administrativeState),
+            op: stateName(mo.attrs.operationalState)
+          };
+          if (r.proxy.length > wProxy) wProxy = r.proxy.length;
+          if (r.dn.length > wMo) wMo = r.dn.length;
+          if (r.adm.length > wAdm) wAdm = r.adm.length;
+          return r;
+        });
+        print(SEP);
+        print(pad("Proxy", wProxy + 2) + pad("MO", wMo + 2) + pad("AdmState", wAdm + 2) + "OpState");
+        print(SEP);
+        data.forEach(function (r) {
+          print(pad(r.proxy, wProxy + 2) + pad(r.dn, wMo + 2) + pad(r.adm, wAdm + 2) + r.op);
+        });
+        print(SEP);
+        print("Total: " + data.length + " MOs");
+      }
+      function cmdHget(rest) {
+        var parts = rest.split(/\s+/).filter(Boolean);
+        if (!parts.length) { print("Usage: hget <mo> [attribute]", "err"); return; }
+        var list = resolveOrGroup(parts[0]);
+        if (!list) return;
+        if (!list.length) { noMatch(parts[0]); return; }
+        var attrArg = parts[1] || null;
+        if (attrArg) {
+          var canon = null, rows = [];
+          list.forEach(function (mo) {
+            var key = null;
+            Object.keys(mo.attrs).forEach(function (a) {
+              if (a.toLowerCase() === attrArg.toLowerCase()) key = a;
+            });
+            if (key) { if (!canon) canon = key; rows.push({ mo: mo, val: mo.attrs[key] }); }
+          });
+          var shown = rows.slice(0, LT_CAP);
+          var wProxy = "Proxy".length, wMo = "MO".length;
+          shown.forEach(function (r) {
+            if (String(r.mo.proxy).length > wProxy) wProxy = String(r.mo.proxy).length;
+            if (r.mo.dn.length > wMo) wMo = r.mo.dn.length;
+          });
+          print(SEP);
+          print(pad("Proxy", wProxy + 2) + pad("MO", wMo + 2) + (canon || attrArg));
+          print(SEP);
+          shown.forEach(function (r) { print(pad(r.mo.proxy, wProxy + 2) + pad(r.mo.dn, wMo + 2) + r.val); });
+          print(SEP);
+          if (rows.length > LT_CAP) {
+            print("... " + (rows.length - LT_CAP) + " more MOs not shown (" + rows.length + " match in total). Narrow the pattern to see the rest.", "dim");
+          }
+          print("Total: " + rows.length + " MOs");
+        } else {
+          var blocks = list.slice(0, LT_CAP);
+          print(SEP);
+          blocks.forEach(function (mo) {
+            print(mo.proxy + "  " + mo.dn);
+            var names = Object.keys(mo.attrs);
+            var w = 24;
+            names.forEach(function (a) { if (a.length + 2 > w) w = a.length + 2; });
+            names.forEach(function (a) { print(pad(a, w) + mo.attrs[a]); });
+            print(SEP);
+          });
+          if (list.length > LT_CAP) {
+            print("... " + (list.length - LT_CAP) + " more MOs not shown (" + list.length + " match in total). Narrow the pattern to see the rest.", "dim");
+          }
+          print("Total: " + list.length + " MOs");
+        }
       }
       function fmtLocalTime(t) {
         var d = t ? new Date(t) : null;
@@ -543,6 +622,97 @@
         });
         print(SEP);
         print("Total: " + alarms.length + " alarms");
+      }
+      function cmdKget(arg) {
+        var list = (!arg || arg.toLowerCase() === "all") ? alive() : resolveTarget(arg);
+        if (!list.length) { noMatch(arg || ""); return; }
+        var shown = list.slice(0, LT_CAP);
+        shown.forEach(function (mo, i) {
+          print(mo.proxy + "  " + mo.dn);
+          Object.keys(mo.attrs).forEach(function (a) { print("   " + a + "=" + mo.attrs[a]); });
+          if (i < shown.length - 1) print("");
+        });
+        if (list.length > LT_CAP) {
+          print("... " + (list.length - LT_CAP) + " more MOs not shown (" + list.length + " match in total). Narrow the pattern to see the rest.", "dim");
+        }
+        print("Total: " + list.length + " MOs");
+      }
+      function cmdPst(arg) {
+        var list = arg ? resolveTarget(arg) : alive();
+        if (arg && !list.length) { noMatch(arg); return; }
+        var counts = {}, total = 0;
+        list.forEach(function (mo) {
+          if (!("administrativeState" in mo.attrs) && !("operationalState" in mo.attrs)) return;
+          var key = stateName(mo.attrs.administrativeState) + "\u0001" + stateName(mo.attrs.operationalState);
+          counts[key] = (counts[key] || 0) + 1;
+          total++;
+        });
+        var rows = Object.keys(counts).sort().map(function (k) {
+          var p = k.split("\u0001");
+          return { adm: p[0], op: p[1], n: counts[k] };
+        });
+        var wAdm = "AdmState".length, wOp = "OpState".length;
+        rows.forEach(function (r) {
+          if (r.adm.length > wAdm) wAdm = r.adm.length;
+          if (r.op.length > wOp) wOp = r.op.length;
+        });
+        print(SEP);
+        print(pad("AdmState", wAdm + 2) + pad("OpState", wOp + 2) + "Count");
+        print(SEP);
+        rows.forEach(function (r) { print(pad(r.adm, wAdm + 2) + pad(r.op, wOp + 2) + r.n); });
+        print(SEP);
+        print("Total: " + total + " MOs");
+      }
+      var EQUIP_CLASSES = {
+        FieldReplaceableUnit: 1, SfpModule: 1, AntennaUnit: 1, AntennaNearUnit: 1,
+        RetSubUnit: 1, Transceiver: 1, Cabinet: 1, Subrack: 1, Equipment: 1,
+        PowerSupplyUnit: 1, FanUnit: 1, BatteryUnit: 1, PlugInUnit: 1
+      };
+      function cmdInv() {
+        var rows = alive().filter(function (mo) {
+          return !!EQUIP_CLASSES[mo.cls] || ("productNumber" in mo.attrs) || ("serialNumber" in mo.attrs);
+        });
+        var wProxy = "Proxy".length, wMo = "MO".length, wProd = "Product Number".length;
+        var data = rows.map(function (mo) {
+          var r = {
+            proxy: String(mo.proxy),
+            dn: mo.dn,
+            prod: mo.attrs.productNumber || mo.attrs.productIdentity || "",
+            ser: mo.attrs.serialNumber || ""
+          };
+          if (r.proxy.length > wProxy) wProxy = r.proxy.length;
+          if (r.dn.length > wMo) wMo = r.dn.length;
+          if (String(r.prod).length > wProd) wProd = String(r.prod).length;
+          return r;
+        });
+        print(SEP);
+        print(pad("Proxy", wProxy + 2) + pad("MO", wMo + 2) + pad("Product Number", wProd + 2) + "Serial Number");
+        print(SEP);
+        data.forEach(function (r) {
+          print(pad(r.proxy, wProxy + 2) + pad(r.dn, wMo + 2) + pad(r.prod, wProd + 2) + r.ser);
+        });
+        print(SEP);
+        print("Total: " + data.length + " MOs");
+      }
+      var PROD_ATTRS = ["productNumber", "productIdentity", "productRevision", "serialNumber", "productionDate", "vendorName"];
+      function cmdProd(arg) {
+        var list = arg ? resolveTarget(arg) : alive();
+        if (arg && !list.length) { noMatch(arg); return; }
+        var rows = list.filter(function (mo) {
+          return PROD_ATTRS.some(function (a) { return a in mo.attrs; });
+        });
+        rows = tooMany(rows, GET_CAP, "prod");
+        rows.forEach(function (mo) {
+          var present = PROD_ATTRS.filter(function (a) { return a in mo.attrs; });
+          print(SEP);
+          print(mo.proxy + "  " + mo.dn);
+          print(SEP);
+          var w = 24;
+          present.forEach(function (a) { if (a.length + 2 > w) w = a.length + 2; });
+          present.forEach(function (a) { print(pad(a, w) + mo.attrs[a]); });
+          print(SEP);
+        });
+        print("Total: " + rows.length + " MOs");
       }
       function cmdSet(rest) {
         var m = rest.match(/^(\S+)\s+(\S+)\s+([\s\S]+)$/);
@@ -653,8 +823,17 @@
         [
           "Supported commands (offline mode):",
           "  lt [pattern|all]          list MOs as proxy + DN (lt all lists everything)",
-          "  get <mo> [attribute]      show an MO's attributes; attribute may be a pattern",
-          "  st <mo>                   show administrativeState / operationalState",
+          "  pr [pattern]              print MOs: proxy + DN list, same matching as lt",
+          "  get <mo> [attrRegex]      show an MO's attributes; the attribute argument is a",
+          "                            regular expression matched against attribute names",
+          "  hget <mo> [attribute]     hard get: with an attribute, a Proxy/MO/value table;",
+          "                            without, each MO's attributes in compact two-column form",
+          "  st [pattern]              state table (AdmState / OpState) for matching MOs",
+          "  lst [pattern]             list state: the same state table as st",
+          "  kget [pattern]            dump matching MOs in kget format (attr=value lines)",
+          "  pst [pattern]             state summary: MO counts grouped by AdmState / OpState",
+          "  inv                       inventory: equipment MOs with product / serial numbers",
+          "  prod [pattern]            product data per MO (number, revision, serial, vendor)",
           "  alt                       list the active alarms on the node",
           "  set <mo> <attr> <value>   change an attribute (this session only)",
           "  crn <dn> ... end          create an MO: attribute lines, then end",
@@ -666,7 +845,11 @@
           "  q                         quit (offline mode — see the note it prints)",
           "",
           "<mo> is a proxy number, a full DN, or a pattern matched against DNs",
-          "(regex, with * as wildcard — e.g.  lt EUtranCellFDD   get ALPHA_700   st cell)."
+          "(regex, with * as wildcard — e.g.  lt EUtranCellFDD   get ALPHA_700   st cell   hget cell cellId).",
+          '"." as the <mo> target (get . / st . / hget .) means the MOs listed by the',
+          "most recent lt, pr, lst or st command.",
+          "Commands that need a live node (acc, act, lh, lg, pmx, cvcu, fro, bl, ...) answer",
+          "with the offline-mode message, as MoShell does without a connection."
         ].forEach(function (l) { print(l); });
       }
       function exportJournal() {
@@ -726,9 +909,21 @@
         var rest = sp < 0 ? "" : line.slice(sp).trim();
         switch (cmd) {
           case "lt": cmdLt(rest); break;
+          case "pr": cmdLt(rest); break;
           case "get": cmdGet(rest); break;
+          case "hget": cmdHget(rest); break;
           case "st": cmdSt(rest); break;
+          case "lst": cmdSt(rest); break;
+          case "kget": cmdKget(rest); break;
+          case "pst": cmdPst(rest); break;
+          case "inv": cmdInv(); break;
+          case "prod": cmdProd(rest); break;
           case "alt": cmdAlt(); break;
+          case "acc": case "act": case "acl": case "lh": case "lg": case "lga": case "lge":
+          case "lgi": case "pmx": case "pmr": case "pmrk": case "cvcu": case "cvls":
+          case "fro": case "dbc": case "reboot": case "restart": case "bl":
+            print(">>> This command requires a live node connection and is not available in offline mode.", "err");
+            break;
           case "set": cmdSet(rest); break;
           case "crn": cmdCrn(rest); break;
           case "del": case "delete": cmdDel(rest); break;
