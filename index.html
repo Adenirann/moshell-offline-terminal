@@ -145,6 +145,8 @@
         color: var(--term-text);
         white-space: pre;
         overflow-x: auto;
+        user-select: text;
+        -webkit-user-select: text;
       }
       #screen .line { min-height: 1.5em; width: max-content; min-width: 100%; }
       #screen .dim { color: #7d8ea0; }
@@ -271,6 +273,9 @@
           <button class="btn" id="btnExport" type="button">Export session</button>
           <button class="hint-btn" type="button" data-hint="hintExport" aria-label="About Export session">?</button>
           <div class="hint-pop" id="hintExport">Downloads a .mos file holding exactly the set, crn and del commands you ran in this session, in order — review it, then apply it later through real MoShell or ENM.</div>
+        </div>
+        <div class="ctl">
+          <button class="btn" id="btnCopy" type="button">Copy output</button>
         </div>
       </div>
     </header>
@@ -1326,6 +1331,11 @@
           else cmdInput.value = state.history[state.histIdx] || "";
           setTimeout(function () { cmdInput.setSelectionRange(cmdInput.value.length, cmdInput.value.length); }, 0);
         } else if (e.key === "c" && e.ctrlKey) {
+          /* A live text selection in the output wins: let Ctrl+C copy it
+             (no preventDefault, no interrupt) instead of treating the
+             keystroke as a crn/confirm interrupt. */
+          var sel = window.getSelection();
+          if (sel && !sel.isCollapsed && sel.toString()) return;
           if (state.mode === "crn") {
             state.crn = null; state.mode = "cmd"; syncPrompt();
             print("^C — create abandoned.", "dim");
@@ -1337,7 +1347,14 @@
           }
         }
       });
-      document.getElementById("term").addEventListener("click", function () { cmdInput.focus(); });
+      /* Clicking the terminal focuses the command line — unless the click
+         finishes a text selection in the output: focusing the input would
+         collapse that selection, so leave it (and Ctrl+C) alone. */
+      document.getElementById("term").addEventListener("click", function () {
+        var sel = window.getSelection();
+        if (sel && !sel.isCollapsed && sel.toString()) return;
+        cmdInput.focus();
+      });
 
       /* ================= File controls ================= */
       var fileBackup = document.getElementById("fileBackup");
@@ -1345,6 +1362,37 @@
       document.getElementById("btnLoad").addEventListener("click", function () { fileBackup.click(); });
       document.getElementById("btnRun").addEventListener("click", function () { fileScript.click(); });
       document.getElementById("btnExport").addEventListener("click", function () { exportJournal(); cmdInput.focus(); });
+      /* Copy output: copies the terminal's full text (one line per output
+         row) to the clipboard and flashes "Copied" on the button. */
+      var btnCopy = document.getElementById("btnCopy");
+      var copyTimer = null;
+      btnCopy.addEventListener("click", function () {
+        var lines = [];
+        for (var i = 0; i < screen.children.length; i++) lines.push(screen.children[i].textContent);
+        var text = lines.join("\n");
+        function done() {
+          btnCopy.textContent = "Copied";
+          if (copyTimer) clearTimeout(copyTimer);
+          copyTimer = setTimeout(function () { btnCopy.textContent = "Copy output"; }, 1500);
+          cmdInput.focus();
+        }
+        function fallback() {
+          var ta = document.createElement("textarea");
+          ta.value = text;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          try { if (document.execCommand("copy")) done(); } catch (e) { /* clipboard unavailable */ }
+          document.body.removeChild(ta);
+          cmdInput.focus();
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(done, fallback);
+        } else {
+          fallback();
+        }
+      });
       fileBackup.addEventListener("change", function () {
         var f = fileBackup.files && fileBackup.files[0];
         fileBackup.value = "";
